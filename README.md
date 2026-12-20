@@ -4,12 +4,17 @@
 cans, and boats that can finally refuel.**
 Created by BlckPhantom
 
-The game keeps no fuel level scripts can read, so Phantom Fuel
-keeps it: every shared car and boat gets a tank (0–100, starts
-full) stored on the server. Driving burns it down by speed, the
-small Phantom HUD shows it, low fuel warns you once, and an
-empty tank cuts the
-engine until you refuel. Every mapped gas station in Leonida
+Phantom Fuel runs on the car's real tank where the build has
+one: FasterMP's server-kept tank (`car_fuel` / `car_set_fuel`,
+PR #1000) is the same level the game's gauge shows, kept by the
+server across drivers. The game drains it as you drive, the
+small Phantom HUD shows it, low fuel warns you once, refuels
+and gas cans fill the real tank, and an empty tank cuts the
+engine until you refuel. On older builds without that API
+(build 196 and earlier) it falls back to its own server tank
+(0–100, starts full) burned down by speed, so the same download
+works either way. Saved levels from older versions carry over
+as the starting level when a car first meets the real tank. Every mapped gas station in Leonida
 works out of the box, marinas sell boat fuel (boats can't refuel
 anywhere in story mode — that's the gap this fills), or carry gas
 cans for the drive home.
@@ -25,8 +30,12 @@ cans for the drive home.
   (`"compact"`), or the old two-row block (`"panel"`). If the
   HUD page can't run on a build, it falls back to the text
   dial automatically
-- Burn rate from speed, tuned in config; server validates and
-  clamps every burn report (only the actual driver counts)
+- Real tank on new builds (`tank_mode = "auto"`): HUD reads
+  `car.fuel()`, server polls `car_fuel`, refuel/gas can/admin
+  set write `car_set_fuel`; no double drain. Fallback tank on
+  older builds: burn rate from speed, tuned in config; server
+  validates and clamps every burn report (only the actual
+  driver counts). `tank_mode = "own"` forces the fallback
 - 43 car gas stations and 24 boat stations (marinas/docks)
   seeded out of the box from community-map coordinates; nearest
   20 show as map markers and refresh as you move
@@ -50,8 +59,8 @@ cans for the drive home.
   optional display-only prices for RP payment
 - Gas cans: buy at stations, carry up to a limit, pour in from
   the driver's seat; counts persist per player
-- Tanks persist per vehicle across restarts; old tanks prune
-  themselves so storage doesn't grow forever
+- Tank level stays with the car across drivers; fallback tanks
+  persist per vehicle across restarts and prune themselves
 - Exports so other resources can read/set fuel
 
 ## Install
@@ -175,7 +184,9 @@ same whichever way players interact.
 
 ## Config
 
-`phantomfuel/config.luau`: idle and speed burn rates, report
+`phantomfuel/config.luau`: tank mode (`auto` real tank with
+fallback, or `own`), idle and speed burn rates (fallback
+only), report
 interval, anti-cheat burn clamp, low-fuel warning percent and
 notice on/off, HUD on/off and style (`phantom` glass pill by
 default, `dial`/`compact` text rows, `panel` for the old
@@ -205,33 +216,31 @@ call("phantomfuel", "set_race_fuel_enabled", true) --> turn race fuel on
 
 ## Honest status
 
-v1.4.0. Syntax-checked, tested against a simulated FasterMP
-API (tank creation, burn validation and clamping, empty-tank
-state, station seeding/reset/no-re-seed, seeded car and marina
-refuels, boat/car station rules, gas cans, persistence,
-interaction-mode gating, prompt/menu open-close and input
-release, text fallback, boat race stations place/list/remove/
-reset, on/off gating of refuel, markers and prompts, separate
-persistence from the seeded marinas), and loaded clean on a real private
-FasterMP build 196 server (banner, console commands, restarts,
-zero errors). Seeded coordinates are community-map
-approximations and have not been verified pump-by-pump in
-game, and the press-E menu feel still needs a human tester in
-game — I don't have a PC to test on myself. A few pieces depend on build
-details: the engine cut uses `car.engine(false)` from the repo
-reference (not on the docs site yet) and degrades to a warning
-if missing; boat detection uses the FiveM-compat natives with a
-config model list as fallback; gas cans are a script item unless
-you set a valid can item name in config. If anything errors,
-screenshot the server console or F9 and I'll fix it fast.
-
-Note on the real tank: FasterMP PR #1000 adds a server-kept
-real car tank (car.fuel / car_set_fuel). It has not merged
-yet, so this version keeps its own server-side tank, which
-works on build 196 today. When #1000 lands in a build,
-Phantom Fuel will switch onto the real tank; boats use the
-same path in that PR but are untested in game there, and
-empty-tank engine cut stays in this script either way.
+v1.5.0. Syntax-checked; fallback tank tested against a
+simulated FasterMP API (104 checks: tank creation, burn
+validation and clamping, empty-tank state, station
+seeding/reset/no-re-seed, seeded car and marina refuels,
+boat/car station rules, gas cans, persistence,
+interaction-mode gating, prompt/menu, text fallback, boat
+race stations) and loaded clean on a real private FasterMP
+build 196 server, where it correctly reports the fallback
+tank because 196 has no `car_fuel` yet (banner, console
+commands, restart, zero errors). Real-tank mode is tested
+against a mock of the merged PR #1000 API (14 checks: gauge
+read wins over the old saved level, burn reports don't
+double-drain, poll syncs drain/low/empty, refuel/gas
+can/`/fuelset`/exports write `car_set_fuel`, a boat with no
+reading seeds full, unknown cars stay nil) — it has not run
+on a build with the real tank yet, because that build isn't
+out. Boats use the same path in #1000 but are untested in
+game there; if a boat's tank refuses, that boat falls back
+to the script tank and marinas/race stations keep working.
+Empty-tank engine cut stays in this script either way
+(`car.engine(false)`). Seeded coordinates are community-map
+approximations, not verified pump-by-pump, and the press-E
+menu feel still needs a human tester in game — I don't have
+a PC to test on myself. If anything errors, screenshot the
+server console or F9 and I'll fix it fast.
 
 Free under MIT. Created by BlckPhantom.
 
@@ -249,6 +258,16 @@ into it.
 Created by BlckPhantom
 
 ## Changelog
+
+- v1.5.0 — real tank: on builds with FasterMP's server-kept
+  tank (PR #1000, `car_fuel` / `car_set_fuel` / `car.fuel()`)
+  Phantom Fuel uses it as the truth — game drains it, HUD and
+  warnings read it, refuels/gas cans write it, level stays
+  across drivers, no double drain. Older builds (196 and
+  earlier) fall back to the script's own tank automatically;
+  `tank_mode = "own"` forces fallback. Saved levels migrate
+  as a car's starting real level. Boats same path, fallback
+  per-boat if refused. Engine cut stays in the script.
 
 - v1.4.0 — boat race fuel stations: admin-placeable boat-only
   stations for races, stored separate from the seeded marinas,

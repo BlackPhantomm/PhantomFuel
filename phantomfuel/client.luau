@@ -1,4 +1,5 @@
--- Phantom Fuel client: small fuel dial, burn reporting, engine cut.
+-- Phantom Fuel client: small fuel dial, burn reporting (fallback
+-- tank only), real-tank gauge read, engine cut.
 -- Created by BlckPhantom
 -- Nothing secret lives here; the server owns every tank level and
 -- decides what counts. This side only reports how fast the driver
@@ -707,6 +708,28 @@ end
 
 set_interval(1000, function()
     if not state or not state.in_vehicle or not state.driver then
+        return
+    end
+    -- Real tank: the game drains it and car.fuel() reads the
+    -- gauge (0-1, nil for no tank). Show that, cut/release the
+    -- engine at empty, and never report script burn -- that
+    -- would drain the tank twice. Server polls the same tank
+    -- for warnings, so a nil read here (boat with no gauge)
+    -- still leaves the HUD on server state.
+    if state.real_tank then
+        if car and car.fuel then
+            local ok, share = pcall(car.fuel)
+            if ok and type(share) == "number"
+                and share >= 0 and share <= 1 then
+                state.fuel = share * 100
+                state.empty = state.fuel <= 0
+                show_gauge()
+                update_prompt()
+            end
+        end
+        if (state.fuel or 0) <= 0 then cut_engine()
+        else release_engine() end
+        pending_burn = 0
         return
     end
     if (state.fuel or 0) <= 0 then

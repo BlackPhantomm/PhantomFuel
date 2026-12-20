@@ -2,7 +2,16 @@
 -- the server console.
 -- Created by BlckPhantom
 Config = {
-    -- Fuel burn. Percent of tank per second while the engine is on
+    -- Which tank: "auto" (default) uses FasterMP's real
+    -- server-kept tank (car_fuel / car_set_fuel) when the build
+    -- has it -- the game drains it, refuels fill it, every
+    -- driver sees the same level. Older builds without that API
+    -- fall back to this script's own tank automatically.
+    -- "own" forces the script tank even on new builds.
+    tank_mode = "auto",
+
+    -- Fuel burn (fallback tank only; the real tank drains at
+    -- the game's own rate). Percent of tank per second while the engine is on
     -- and the vehicle is sitting still.
     idle_burn_per_second = 0.01,
 

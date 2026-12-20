@@ -1,12 +1,15 @@
 -- Phantom Fuel server: fuel tanks, stations and gas cans.
 -- Created by BlckPhantom
 --
--- The game keeps no fuel level scripts can read, so this resource
--- keeps the level itself: one tank per shared car, stored on the
--- server (0-100, starts full). The driver's client burns it down
--- by speed and reports back; the server checks the reporter really
--- is that car's driver and clamps every report. Empty tank = the
--- client cuts the engine with car.engine(false) where available.
+-- Real tank first: on builds with FasterMP's server-kept tank
+-- (car_fuel / car_set_fuel, PR #1000) that tank is the truth --
+-- the game drains it, refuels write it, and this script reads it
+-- for the HUD, warnings and engine cut. On older builds without
+-- that API it falls back to its own server tank (0-100, starts
+-- full), burned down by the driver's client by speed, server
+-- checking the reporter really is that car's driver and clamping
+-- every report. Empty tank = the client cuts the engine with
+-- car.engine(false) where available, real tank or fallback.
 -- Player keys are used only to persist gas cans and are never sent
 -- to clients or printed.
 
@@ -57,6 +60,8 @@ local low_warned = {} -- car id -> true once low warning sent
 local empty_warned = {} -- car id -> true once empty notice sent
 local refueling = {} -- player id -> timer
 local last_burn = {} -- player id -> now() of last accepted report
+local real_cars = {} -- car id -> true real tank, false fallback
+local last_level = {} -- car id -> last level pushed/polled
 
 ----------------------------------------------------------------------
 -- Helpers
@@ -232,6 +237,79 @@ local function tank(car_id)
     return t
 end
 
+-- Real tank (PR #1000): car_fuel(car) -> 0-1 share or nil,
+-- car_set_fuel(car, share) -> true, or false and why. Feature
+-- detected, never assumed: older builds simply don't have the
+-- functions and every car uses the fallback tank above.
+local real_api = cfg.tank_mode ~= "own"
+    and type(car_fuel) == "function"
+    and type(car_set_fuel) == "function"
+
+local function real_id(car_id)
+    return tonumber(car_id) or car_id
+end
+
+local function real_read(car_id)
+    if not real_api or real_cars[car_id] == false then return nil end
+    local ok, share = pcall(car_fuel, real_id(car_id))
+    if ok and type(share) == "number"
+        and share >= 0 and share <= 1 then
+        real_cars[car_id] = true
+        return share * 100
+    end
+    return nil
+end
+
+-- Write a level to the real tank. Returns true when it landed.
+-- "no such car" is not a fallback verdict (the car may exist
+-- later); any other refusal marks this car fallback-only, so
+-- boats/wrecks with no usable tank keep working on our tank.
+local function real_write(car_id, level)
+    if not real_api or real_cars[car_id] == false then
+        return false
+    end
+    local ok, done, why = pcall(car_set_fuel, real_id(car_id),
+        clamp_level(level) / 100)
+    if ok and done == true then
+        real_cars[car_id] = true
+        return true
+    end
+    if ok and done == false and why ~= "no such car" then
+        real_cars[car_id] = false
+    end
+    return false
+end
+
+-- Make sure a seated car is on the real tank when the build has
+-- one. A car nobody drove and no script filled reads nil; seed
+-- it from our saved level (migration from v1.4 and older) or
+-- full for a brand-new car, matching the old starts-full rule.
+local function ensure_real(car_id)
+    if not real_api or real_cars[car_id] == false then
+        return false
+    end
+    if real_cars[car_id] == true then return true end
+    if real_read(car_id) ~= nil then return true end
+    return real_write(car_id, tank(car_id).level)
+end
+
+-- The level right now: real tank when it answers, else ours.
+-- Keeps the saved copy in step so a later fallback (or an older
+-- build) resumes from the real level, not a stale one.
+local function current_level(car_id)
+    local r = real_read(car_id)
+    if r ~= nil then
+        local t = tank(car_id)
+        if math.abs(t.level - r) > 0.05 then
+            t.level = r
+            t.seen = epoch() or t.seen or 0
+            save_tanks()
+        end
+        return r
+    end
+    return tank(car_id).level
+end
+
 local function prune_tanks()
     local now_epoch = epoch()
     if not now_epoch then return end
@@ -248,7 +326,8 @@ end
 
 -- Push current fuel state to everyone seated in a car.
 local function push_car(car_id)
-    local level = tank(car_id).level
+    local level = current_level(car_id)
+    last_level[car_id] = level
     for id, s in pairs(seated) do
         if s.car_id == car_id then
             net.emit(id, "phantomfuel:state", {
@@ -279,6 +358,7 @@ local function push_car(car_id)
                 station_range_boat = range_for("boat"),
                 race_fuel_stations = race_enabled(),
                 race_station_range = race_range(),
+                real_tank = real_cars[car_id] == true,
             })
         end
     end
@@ -287,6 +367,9 @@ end
 local function set_level(car_id, level)
     local t = tank(car_id)
     t.level = clamp_level(level)
+    -- Refuel/gas can/admin set: write the real tank too. If the
+    -- write is refused this car falls back to our tank alone.
+    real_write(car_id, t.level)
     t.seen = epoch() or t.seen or 0
     if t.level > (cfg.low_fuel_percent or 15) then
         low_warned[car_id] = nil
@@ -301,6 +384,24 @@ end
 -- Seat tracking: who is in which car, driver or passenger
 ----------------------------------------------------------------------
 
+local function warn_level(car_id, driver_id, level)
+    if level <= (cfg.low_fuel_percent or 15) and level > 0
+        and not low_warned[car_id] then
+        low_warned[car_id] = true
+        if driver_id and cfg.low_fuel_notice ~= false then
+            reply(driver_id, "Low fuel (" .. math.floor(level) .. "%).")
+        end
+    end
+    if level <= 0 and not empty_warned[car_id] then
+        empty_warned[car_id] = true
+        if driver_id then reply(driver_id, "Out of fuel.") end
+    end
+    if level > (cfg.low_fuel_percent or 15) then
+        low_warned[car_id] = nil
+    end
+    if level > 0 then empty_warned[car_id] = nil end
+end
+
 local function scan_seats()
     local seen = {}
     for _, p in ipairs(players() or {}) do
@@ -313,6 +414,7 @@ local function scan_seats()
         local old = seated[p.id]
         if car_id then
             tank(car_id)
+            ensure_real(car_id)
             if driver then last_car[p.id] = car_id end
             if not old or old.car_id ~= car_id or old.driver ~= driver then
                 seated[p.id] = { car_id = car_id, driver = driver }
@@ -329,6 +431,29 @@ local function scan_seats()
     end
     for id in pairs(seated) do
         if not seen[id] then seated[id] = nil end
+    end
+    -- Real tank: the game drains it, so poll seated cars and
+    -- push HUD/warning/engine-cut state as it moves. Fallback
+    -- cars are driven by burn reports instead.
+    local polled = {}
+    for id, s in pairs(seated) do
+        if real_cars[s.car_id] == true and not polled[s.car_id] then
+            polled[s.car_id] = true
+            local level = current_level(s.car_id)
+            local driver_id = nil
+            for pid, ps in pairs(seated) do
+                if ps.car_id == s.car_id and ps.driver then
+                    driver_id = pid
+                end
+            end
+            warn_level(s.car_id, driver_id, level)
+            if last_level[s.car_id] == nil
+                or math.abs(level - last_level[s.car_id]) >= 0.5
+                or (level <= 0) ~= ((last_level[s.car_id] or 1) <= 0)
+            then
+                push_car(s.car_id)
+            end
+        end
     end
 end
 
@@ -360,6 +485,14 @@ if net.on then
         local s = seated[source]
         if not s or not s.driver then return end
         if tostring(car_id) ~= s.car_id then return end
+        -- Real tank: the game already drained it. Never subtract
+        -- again; just sync HUD/warnings from the real level.
+        if ensure_real(s.car_id) then
+            local level = current_level(s.car_id)
+            warn_level(s.car_id, source, level)
+            push_car(s.car_id)
+            return
+        end
         -- Rate limit: one accepted report per report interval, so
         -- spamming the event can't drain a tank faster than driving.
         local tnow = now()
@@ -374,18 +507,7 @@ if net.on then
         if amount > max_burn then amount = max_burn end
         if amount == 0 then return end
         local level = set_level(s.car_id, tank(s.car_id).level - amount)
-        if level <= (cfg.low_fuel_percent or 15) and level > 0
-            and not low_warned[s.car_id] then
-            low_warned[s.car_id] = true
-            if cfg.low_fuel_notice ~= false then
-                reply(source, "Low fuel (" .. math.floor(level)
-                    .. "%).")
-            end
-        end
-        if level <= 0 and not empty_warned[s.car_id] then
-            empty_warned[s.car_id] = true
-            reply(source, "Out of fuel.")
-        end
+        warn_level(s.car_id, source, level)
     end)
 
     -- Driver tells us what they're driving (boat check + model).
@@ -713,10 +835,10 @@ end, {
 register_command("fuel", function(source)
     local s = seated[source]
     if s then
-        reply(source, "Fuel: " .. math.floor(tank(s.car_id).level) .. "%")
+        reply(source, "Fuel: " .. math.floor(current_level(s.car_id)) .. "%")
     elseif last_car[source] then
         reply(source, "Your last vehicle: "
-            .. math.floor(tank(last_car[source]).level)
+            .. math.floor(current_level(last_car[source]))
             .. "%. Get in a vehicle to see the dial.")
     else
         reply(source, "You're not in a vehicle.")
@@ -754,7 +876,7 @@ local function do_refuel(source)
         end
         return
     end
-    local start_level = tank(s.car_id).level
+    local start_level = current_level(s.car_id)
     if start_level >= 100 then
         reply(source, "Tank is already full.")
         return
@@ -782,14 +904,14 @@ local function do_refuel(source)
                 clear_timer(refueling[source])
                 refueling[source] = nil
                 reply(source, "Refueling stopped at "
-                    .. math.floor(tank(s.car_id).level) .. "%"
+                    .. math.floor(current_level(s.car_id)) .. "%"
                     .. price_text(added) .. ".")
                 push_car(s.car_id)
                 return
             end
             local step = cfg.refuel_step_percent or 5
             local level = set_level(s.car_id,
-                tank(s.car_id).level + step)
+                current_level(s.car_id) + step)
             added = added + step
             if level >= 100 then
                 clear_timer(refueling[source])
@@ -810,7 +932,7 @@ local function stop_refuel(source)
     local s = seated[source]
     if s then
         reply(source, "Refueling stopped at "
-            .. math.floor(tank(s.car_id).level) .. "%.")
+            .. math.floor(current_level(s.car_id)) .. "%.")
         push_car(s.car_id)
     end
 end
@@ -874,14 +996,14 @@ local function do_use_can(source)
             .. " with /gascan buy.")
         return
     end
-    if tank(s.car_id).level >= 100 then
+    if current_level(s.car_id) >= 100 then
         reply(source, "Tank is already full.")
         return
     end
     cans[p.key] = have - 1
     save_cans()
     local level = set_level(s.car_id,
-        tank(s.car_id).level + (cfg.gascan_percent or 25))
+        current_level(s.car_id) + (cfg.gascan_percent or 25))
     reply(source, "Gas can used. Fuel: " .. math.floor(level)
         .. "%. Cans left: " .. (have - 1) .. ".")
     push_client_config(source)
@@ -965,6 +1087,8 @@ end, { help = "Phantom Fuel command list" })
 
 provide("fuel_level", function(car_object_id)
     if car_object_id == nil then return nil end
+    local r = real_read(tostring(car_object_id))
+    if r ~= nil then return r end
     local t = tanks[tostring(car_object_id)]
     if not t then return nil end
     return t.level
@@ -1000,9 +1124,11 @@ for _, st in ipairs(stations) do
     if st.kind == "boat" then boat_stations = boat_stations + 1
     elseif st.kind == "car" then car_stations = car_stations + 1 end
 end
-print("Phantom Fuel v1.4.0 ready. Created by BlckPhantom. "
+print("Phantom Fuel v1.5.0 ready. Created by BlckPhantom. "
     .. #stations .. " station(s) set up (" .. car_stations
     .. " car, " .. boat_stations .. " boat), "
     .. #race_stations .. " race station(s) "
     .. (race_enabled() and "on" or "off")
-    .. ", interaction: " .. interaction_mode())
+    .. ", interaction: " .. interaction_mode()
+    .. ", tank: " .. (real_api and "real (car_fuel)"
+        or "own (no car_fuel on this build)"))
