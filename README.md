@@ -232,7 +232,19 @@ double-drain, poll syncs drain/low/empty, refuel/gas
 can/`/fuelset`/exports write `car_set_fuel`, a boat with no
 reading seeds full, unknown cars stay nil) — it has not run
 on a build with the real tank yet, because that build isn't
-out. Boats use the same path in #1000 but are untested in
+out.
+
+Build 197 (the first with the real tank) check, December 20,
+2026: on a real private 197 server it reports `tank: real
+(car_fuel)`, and every command, restart and saving work with
+zero errors, including test bots sending fake and spammed
+fuel events. Server and client were also run together in
+FasterMP 197's own script engine against its real rules: the
+tank is seeded, low and empty warnings fire, press E opens the
+menu, a refuel fills the real tank step by step, the engine is
+cut at empty and let go after a fill, and gas cans and
+`/fuelset` write the real tank. Still not seen in a real game.
+Boats use the same path in #1000 but are untested in
 game there; if a boat's tank refuses, that boat falls back
 to the script tank and marinas/race stations keep working.
 Empty-tank engine cut stays in this script either way

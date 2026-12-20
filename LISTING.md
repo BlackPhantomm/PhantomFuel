@@ -18,7 +18,7 @@ Commands: /fuel, /refuel, /gascan buy/use/count, /fuelstations. Admins: /fuelsta
 
 Install: drop the phantomfuel folder in resources/, refresh, start phantomfuel. Stations seed themselves on first run, nothing to place. Coordinates are from community maps so they are approximate; if a pump is off, tell me which one and admins can nudge it by removing and re-adding at the exact spot.
 
-Honest status: v1.5.0, real tank (PR #1000) with own-tank fallback on older builds, tested against a simulated FasterMP API plus a mock of the real-tank API, loaded clean on a real private FasterMP build 196 server (fallback path). I don't have a PC to live-test the in-game menu myself. If anything errors, screenshot the console or F9 and I'll fix all the errors fast.
+Honest status: v1.5.0, real tank (PR #1000) with own-tank fallback on older builds, tested against a simulated FasterMP API plus a mock of the real-tank API, loaded clean on a real private FasterMP build 196 server (fallback path) and on build 197, where it uses the real tank. I don't have a PC to live-test the in-game menu myself. If anything errors, screenshot the console or F9 and I'll fix all the errors fast.
 
 Once it's proven live, it goes public free under MIT. Testers get it first and get credited in the README. Reply here or DM me.
 ```
